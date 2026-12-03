@@ -7,8 +7,8 @@ from urllib.error import HTTPError
 from datetime import date, datetime, timedelta
 from urllib.error import URLError
 from zoneinfo import ZoneInfo
-from cloud_monitor import notify_new, notify_every_check, monitor_start, send, target_id, ApiFailure, request_json
-from calendar_scan import scan, CalendarTimeout, CalendarScanError, _scan_browser, PREVIOUS
+from cloud_monitor import notify_new, notify_every_check, monitor_start, monitor_targets, send, target_id, ApiFailure, request_json
+from calendar_scan import scan, CalendarTimeout, CalendarScanError, _scan_browser, parse_calendar, PREVIOUS
 
 
 DEST = [('email', 'a@example.com'), ('email', 'b@example.com'), ('line', 'test-user')]
@@ -139,6 +139,23 @@ class UpdatedMonitorTest(unittest.TestCase):
         self.assertTrue(notify_every_check(state, ['2026-11-20'], DEST[:1], MagicMock(), '2', sender, NOW))
         self.assertEqual(sender.call_count, 2)
 
+    def test_wechat_only_does_not_require_email_keys(self):
+        settings = {'email_enabled': False, 'wechat_enabled': True}
+        with patch.dict('os.environ', {'PUSHPLUS_TOKEN': 'test-private-token'}, clear=True):
+            self.assertEqual(monitor_targets(settings), [('wechat', 'pushplus-self')])
+        with patch.dict('os.environ', {}, clear=True):
+            with self.assertRaisesRegex(ValueError, 'PUSHPLUS_TOKEN'):
+                monitor_targets(settings)
+
+    def test_wechat_alert_lists_dates_time_and_official_url(self):
+        sender = MagicMock()
+        days = ['2026-12-07', '2026-12-09']
+        self.assertTrue(notify_every_check({}, days, [('wechat', 'pushplus-self')],
+                                         MagicMock(), '1', sender, NOW))
+        message = sender.call_args.args[2]
+        for value in days + ['查验时间（日本时间）', NOW.isoformat(), 'dshinsei.e-kanagawa.lg.jp']:
+            self.assertIn(value, message)
+
     def test_wechat_application_rejection_is_not_success(self):
         with patch.dict('os.environ', {'PUSHPLUS_TOKEN': 'test-private-token'}), patch('cloud_monitor.request_json', return_value={'code': 600}) as request:
             with self.assertRaises(ApiFailure):
@@ -148,6 +165,21 @@ class UpdatedMonitorTest(unittest.TestCase):
 
 
 class CalendarWindowTest(unittest.TestCase):
+    def test_only_named_booking_links_in_target_row_count(self):
+        html = '''<table id="TBL">
+          <tr id="height_head"><td>2026年12月</td></tr>
+          <tr id="height_headday"><td>12/6</td><td>12/7</td><td>12/8</td></tr>
+          <tr id="height_auto_大型自動二輪">
+            <td><a href="#" onclick="return selectDate()"><span role="img" aria-label="予約可能"></span></a></td>
+            <td><span role="img" aria-label="空き無"></span></td>
+            <td><span role="img" aria-label="時間外"></span></td></tr>
+          <tr id="height_auto_普通自動二輪"><td><a href="/book">予約可能</a></td></tr></table>'''
+        self.assertEqual(list(parse_calendar(html).values()), [True, False, False])
+        for unavailable in ['<span role="img" aria-label="予約可能"></span>',
+                            '<a href="/book" aria-disabled="true" aria-label="予約可能"></a>']:
+            with self.assertRaises(CalendarScanError):
+                parse_calendar(html.replace('<a href="#" onclick="return selectDate()"><span role="img" aria-label="予約可能"></span></a>', unavailable))
+
     def run_calendar(self, first, end, previous_enabled=False, missing=None):
         start = date(2026, 10, 8)
         blocks = []

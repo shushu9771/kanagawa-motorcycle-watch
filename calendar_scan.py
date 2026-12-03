@@ -13,6 +13,7 @@ class CalendarParser(HTMLParser):
         self.row = None
         self.cell = None
         self.cells = {}
+        self.link = None
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
@@ -24,18 +25,37 @@ class CalendarParser(HTMLParser):
             self.row = a.get('id')
             self.cells[self.row] = []
         if tag == 'td' and self.row:
-            self.cell = {'text': '', 'labels': []}
-        if self.cell is not None and a.get('role') == 'img':
-            self.cell['labels'].append(a.get('aria-label', '').strip())
+            self.cell = {'text': '', 'labels': [], 'available_link': False}
+        if self.cell is None:
+            return
+        if tag == 'a':
+            href = (a.get('href') or '').strip()
+            self.link = {'active': bool(href and (href != '#' or a.get('onclick'))) and
+                         a.get('aria-disabled', '').lower() != 'true',
+                         'label': (a.get('aria-label') or '').strip(), 'text': '', 'image_labels': []}
+        if a.get('role') == 'img' or tag == 'img':
+            label = (a.get('aria-label') or a.get('alt') or '').strip()
+            if label:
+                self.cell['labels'].append(label)
+                if self.link is not None:
+                    self.link['image_labels'].append(label)
 
     def handle_data(self, data):
         if self.cell is not None:
             self.cell['text'] += data
+            if self.link is not None:
+                self.link['text'] += data
 
     def handle_endtag(self, tag):
+        if tag == 'a' and self.link is not None:
+            label = self.link['label'] or (self.link['text'].strip() or ' '.join(self.link['image_labels']))
+            if self.link['active'] and label == '予約可能':
+                self.cell['available_link'] = True
+            self.link = None
         if tag == 'td' and self.cell is not None:
             self.cells[self.row].append(self.cell)
             self.cell = None
+            self.link = None
         if tag == 'tr':
             self.row = None
         if tag == 'table':
@@ -63,10 +83,12 @@ def parse_calendar(html):
         prev_month = month
         dt = date(year, month, day)
         labels = cell['labels']
-        if len(labels) != 1 or labels[0] not in {'予約可能', '空き無', '時間外', '選択中'}:
-            raise ValueError('无法识别预约状态')
-        # A selected marker is not proof that a reservation is available.
-        result[dt] = labels[0] == '予約可能'
+        if cell['available_link'] and not (set(labels) & {'空き無', '時間外', '選択中'}):
+            result[dt] = True
+        elif len(labels) == 1 and labels[0] in {'空き無', '時間外', '選択中'}:
+            result[dt] = False
+        else:
+            raise CalendarScanError('无法核实预约单元格状态或预约链接')
     days = sorted(result)
     if len(days) != len(headers) or any((b-a).days != 1 for a, b in zip(days, days[1:])):
         raise ValueError('日历日期不连续')

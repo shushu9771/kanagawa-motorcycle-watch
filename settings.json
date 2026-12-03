@@ -1,8 +1,9 @@
 {
   "enabled": false,
-  "start_date": "2026-10-19",
-  "end_date": "2026-11-29",
+  "start_date": "2026-12-03",
+  "end_date": "2026-12-26",
   "line_enabled": false,
   "repeat_mode": "every_check",
-  "wechat_enabled": true
+  "wechat_enabled": true,
+  "email_enabled": false
 }

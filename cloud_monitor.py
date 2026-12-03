@@ -103,13 +103,15 @@ class GitHubFiles:
         self.shas[path] = data['content']['sha']
 
 
-def targets(include_line=True):
-    required = ['AGENTMAIL_API_KEY', 'AGENTMAIL_INBOX_ID', 'NOTIFY_EMAILS']
+def targets(include_line=True, include_email=True):
+    required = ['AGENTMAIL_API_KEY', 'AGENTMAIL_INBOX_ID', 'NOTIFY_EMAILS'] if include_email else []
     if include_line:
         required += ['LINE_CHANNEL_ACCESS_TOKEN', 'LINE_USER_ID']
     missing = [name for name in required if not os.environ.get(name)]
     if missing:
         raise ValueError('未设置：'+', '.join(missing))
+    if not include_email:
+        return [('line', os.environ['LINE_USER_ID'])] if include_line else []
     recipients = json.loads(os.environ['NOTIFY_EMAILS'])
     if not isinstance(recipients, list) or len(recipients) != 2 or any(not isinstance(r, str) or '@' not in r for r in recipients):
         raise ValueError('NOTIFY_EMAILS必须是包含两个邮箱地址的JSON列表')
@@ -160,6 +162,13 @@ def make_body(days, stamp):
             'Availability can change before you open the reservation page.')
 
 
+def make_wechat_body(days, stamp):
+    return ('神奈川「大型自動二輪」技能考试有空位\n\n'
+            '可预约日期：\n'+'\n'.join(days)+
+            '\n\n查验时间（日本时间）：'+stamp+
+            '\n官网预约入口：'+URL)
+
+
 def notify_new(state, available, destinations, persist, sender=send, now=None):
     now = now or datetime.now(JST)
     ledger = state.setdefault('deliveries', {})
@@ -179,7 +188,8 @@ def notify_new(state, available, destinations, persist, sender=send, now=None):
         new = sorted(set(available)-recorded)
         if new:
             entry = {'dates': new, 'status': 'pending', 'created_at': now.isoformat(),
-                     'retry_key': str(uuid.uuid4()), 'body': make_body(new, now.isoformat())}
+                     'retry_key': str(uuid.uuid4()),
+                     'body': (make_wechat_body if kind == 'wechat' else make_body)(new, now.isoformat())}
             entries.append(entry)
             persist(state)  # Reserve dates before making an external request.
             batches.append(entry)
@@ -222,12 +232,15 @@ def notify_new(state, available, destinations, persist, sender=send, now=None):
 
 
 def monitor_targets(settings, email_only=False):
-    destinations = targets(include_line=not email_only and settings.get('line_enabled', False))
+    destinations = targets(include_line=not email_only and settings.get('line_enabled', False),
+                           include_email=settings.get('email_enabled', True))
     if not email_only and settings.get('wechat_enabled', False):
         if os.environ.get('PUSHPLUS_TOKEN'):
             destinations.append(('wechat', 'pushplus-self'))
         else:
-            print('微信尚未配置 PUSHPLUS_TOKEN；本轮继续邮件提醒。')
+            raise ValueError('微信尚未配置 PUSHPLUS_TOKEN')
+    if not destinations:
+        raise ValueError('没有启用的通知渠道')
     return destinations
 
 
@@ -304,6 +317,10 @@ if __name__ == '__main__':
     except Exception as exc:
         # Never emit raw HTTP errors, contact addresses or tokens to public logs.
         print('本轮未完成：'+type(exc).__name__+'。请检查连接、配置及运行记录。')
+        if isinstance(exc, ApiFailure):
+            print('通知服务诊断：HTTP '+str(exc.code)+'；原因 '+exc.reason+'。')
+        if isinstance(exc, ValueError) and str(exc) in {'微信尚未配置 PUSHPLUS_TOKEN', '没有启用的通知渠道'}:
+            print(str(exc))
         if isinstance(exc, CalendarScanError):
             print('日历诊断：'+str(exc))
         sys.exit(1)
